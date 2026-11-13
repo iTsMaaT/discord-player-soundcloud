@@ -26,6 +26,13 @@ export interface SoundcloudExtractorInit {
     clientId?: string;
     oauthToken?: string;
     proxy?: string;
+    /**
+     * What `stream()` returns.
+     * - `"readable"` (default): a Node Readable, same as previous versions.
+     * - `"url"`: the direct stream URL (progressive MP3 if the track has one, otherwise the HLS .m3u8).
+     *   discord-player hands the URL to FFmpeg, which reads both formats natively.
+     */
+    streamType?: "readable" | "url";
 }
 
 const filterSoundCloudPreviews = (tracks: SoundcloudTrack[],
@@ -56,7 +63,11 @@ export class SoundcloudExtractor extends BaseExtractor<SoundcloudExtractorInit> 
     }
 
     async getRelatedTracks(track: Track, history: GuildQueueHistory) {
-        const data = await this.internal.tracks.related(track.url, 5).catch(() => []);
+        // soundcloud.ts types `related()` as `{ collection }`, but at runtime it returns the collection array itself.
+        const response: unknown = await this.internal.tracks.related(track.url, 5).catch(() => []);
+        const data = (Array.isArray(response)
+            ? response
+            : (response as { collection?: SoundcloudTrack[] } | null)?.collection ?? []) as SoundcloudTrack[];
         if (!data.length) return this.createResponse();
 
         const unique = filterSoundCloudPreviews(data).filter(t => !history.tracks.some(h => h.url === t.permalink_url));
@@ -155,10 +166,19 @@ export class SoundcloudExtractor extends BaseExtractor<SoundcloudExtractorInit> 
         return result;
     }
 
-    async stream(info: Track): Promise<Readable> {
+    async stream(info: Track): Promise<ExtractorStreamable> {
         if (!(info instanceof Track)) throw new Error("Invalid track object");
-        const url = await this.internal.util.streamTrack(info.url).catch(() => null);
-        if (!url) throw new Error("Could not extract stream from this track source");
-        return url as Readable;
+
+        if (this.options.streamType === "url") {
+            const url =
+                (await this.internal.util.streamLink(info.url, "progressive").catch(() => null)) ??
+                (await this.internal.util.streamLink(info.url, "hls").catch(() => null));
+            if (!url) throw new Error("Could not extract stream URL from this track source");
+            return url;
+        }
+
+        const stream = await this.internal.util.streamTrack(info.url).catch(() => null);
+        if (!stream) throw new Error("Could not extract stream from this track source");
+        return stream as Readable;
     }
 }
