@@ -11,7 +11,7 @@ import {
 import { pipeline, Readable } from "stream";
 
 const soundcloudTrackRegex = /^(https?:\/\/(m\.|www\.)?soundcloud\.com\/([\w-]+)\/([\w-]+)(.+)?)$/;
-const soundcloudShortenedTrackRegex = /^https:\/\/on\.soundcloud\.com\/[a-zA-Z1-9]{0,17}$/;
+const soundcloudShortenedTrackRegex = /^https?:\/\/on\.soundcloud\.com\/[\w-]+\/?(\?.*)?$/;
 const soundcloudPlaylistRegex = /^(https?:\/\/(m\.|www\.)?soundcloud\.com\/([\w-]+)\/sets\/([\w-]+)(.+)?)$/;
 
 const isUrl = (query: string): boolean => {
@@ -112,7 +112,19 @@ export class SoundcloudExtractor extends BaseExtractor<SoundcloudExtractorInit> 
         });
     }
 
+    // on.soundcloud.com links 404 on the API, so follow the redirect to the canonical URL first
+    private async resolveShortUrl(query: string): Promise<string> {
+        const res = await fetch(query, { redirect: "manual" }).catch(() => null);
+        const location = res?.headers.get("location");
+        if (!location) return query;
+        const url = new URL(location, query);
+        url.search = "";
+        return url.href;
+    }
+
     async handle(query: string, context: ExtractorSearchContext) {
+        if (soundcloudShortenedTrackRegex.test(query)) query = await this.resolveShortUrl(query);
+
         if (soundcloudPlaylistRegex.test(query)) {
             const data = await this.internal.playlists.get(query).catch(() => null);
             if (!data) return this.createResponse();
@@ -122,7 +134,7 @@ export class SoundcloudExtractor extends BaseExtractor<SoundcloudExtractorInit> 
             return this.createResponse(playlist, playlist.tracks);
         }
 
-        if (soundcloudTrackRegex.test(query) || soundcloudShortenedTrackRegex.test(query)) {
+        if (soundcloudTrackRegex.test(query)) {
             const trackInfo = await this.internal.tracks.get(query).catch(() => null);
             return trackInfo ? { playlist: null, tracks: [this.buildTrack(trackInfo, context)] } : this.createResponse();
         }
