@@ -41,6 +41,13 @@ const filterSoundCloudPreviews = (tracks: SoundcloudTrack[],
     return filtered.length > 0 ? filtered : tracks;
 };
 
+/** Tracks only offered as DRM-encrypted HLS can't be played by anything */
+const isPlayable = (track: SoundcloudTrack): boolean => {
+    const transcodings = track.media?.transcodings;
+    if (!transcodings?.length) return true;
+    return transcodings.some((t) => !t.format?.protocol?.includes("encrypted"));
+};
+
 export class SoundcloudExtractor extends BaseExtractor<SoundcloudExtractorInit> {
     static identifier = "com.discord-player.soundcloudextractor";
     static instance: SoundcloudExtractor | null = null;
@@ -146,7 +153,7 @@ export class SoundcloudExtractor extends BaseExtractor<SoundcloudExtractorInit> 
 
         return {
             playlist: null,
-            tracks: filterSoundCloudPreviews(tracks).filter(t => t.streamable).map(t => this.buildTrack(t, context)),
+            tracks: filterSoundCloudPreviews(tracks).filter(t => t.streamable && isPlayable(t)).map(t => this.buildTrack(t, context)),
         };
     }
 
@@ -166,16 +173,18 @@ export class SoundcloudExtractor extends BaseExtractor<SoundcloudExtractorInit> 
             requestedBy: track.requestedBy,
         });
     
-        if (!info.tracks.length) return null;
-    
-        const result = await this.stream(info.tracks[0]);
-    
-        if (result) {
-            track.bridgedTrack = info.tracks[0];
+        for (const candidate of info.tracks.slice(0, 3)) {
+            const result = await this.stream(candidate).catch((error) => {
+                this.debug(`Couldn't bridge "${track.title}" to ${candidate.url}: ${error.message}`);
+                return null;
+            });
+            if (!result) continue;
+            track.bridgedTrack = candidate;
             track.bridgedExtractor = this;
+            return result;
         }
-    
-        return result;
+
+        return null;
     }
 
     async stream(info: Track): Promise<ExtractorStreamable> {
